@@ -1,0 +1,549 @@
+---
+title: "Aplicación interactiva de películas y series por país de producción"
+format:
+  dashboard:
+    orientation: rows
+    theme: cosmo
+server: shiny
+lang: es
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+
+```{r}
+#| context: setup
+
+library(shiny)
+library(tidyverse)
+library(janitor)
+library(plotly)
+library(DT)
+library(scales)
+library(countrycode)
+
+# Cargar dataset
+datos <- read_csv("titles.csv", show_col_types = FALSE) |> 
+  clean_names()
+
+# Función para limpiar columnas tipo lista: ['US'], ['drama', 'comedy']
+limpiar_lista <- function(x) {
+  x |> 
+    str_replace_all("\\[|\\]|'", "") |> 
+    str_replace_all('"', "") |> 
+    str_squish()
+}
+
+# Datos base limpios
+datos_base <- datos |> 
+  mutate(
+    production_countries = limpiar_lista(production_countries),
+    genres = limpiar_lista(genres)
+  )
+
+# Separar países de producción
+titulos_paises <- datos_base |> 
+  separate_rows(production_countries, sep = ",\\s*") |> 
+  mutate(production_countries = na_if(production_countries, "")) |> 
+  filter(!is.na(production_countries))
+
+# Separar géneros
+titulos_generos <- datos_base |> 
+  separate_rows(genres, sep = ",\\s*") |> 
+  mutate(genres = na_if(genres, "")) |> 
+  filter(!is.na(genres))
+
+
+# Opciones para filtros
+opciones_tipo <- c(
+  "Todos",
+  sort(unique(datos_base$type))
+)
+
+opciones_pais <- c(
+  "Todos",
+  sort(unique(titulos_paises$production_countries))
+)
+
+opciones_genero <- c(
+  "Todos",
+  sort(unique(titulos_generos$genres))
+)
+
+anio_min <- min(datos_base$release_year, na.rm = TRUE)
+anio_max <- max(datos_base$release_year, na.rm = TRUE)
+```
+
+
+# Filtros {.sidebar}
+
+```{r}
+selectInput(
+  inputId = "tipo",
+  label = "Tipo de contenido:",
+  choices = opciones_tipo,
+  selected = "Todos"
+)
+
+selectInput(
+  inputId = "pais",
+  label = "País de producción:",
+  choices = opciones_pais,
+  selected = "Todos"
+)
+
+selectInput(
+  inputId = "genero",
+  label = "Género:",
+  choices = opciones_genero,
+  selected = "Todos"
+)
+
+sliderInput(
+  inputId = "anios",
+  label = "Rango de años:",
+  min = anio_min,
+  max = anio_max,
+  value = c(anio_min, anio_max),
+  sep = ""
+)
+```
+
+
+# Resumen general
+
+## Row
+
+### Total de títulos
+
+```{r}
+#| content: valuebox
+#| title: "Total de títulos"
+#| icon: film
+#| color: primary
+
+textOutput("total_titulos")
+```
+
+### Países representados
+
+```{r}
+#| content: valuebox
+#| title: "Países representados"
+#| icon: globe
+#| color: success
+
+textOutput("total_paises")
+```
+
+### Promedio IMDb
+
+```{r}
+#| content: valuebox
+#| title: "Promedio IMDb"
+#| icon: star
+#| color: warning
+
+textOutput("promedio_imdb")
+```
+
+### Año más reciente
+
+```{r}
+#| content: valuebox
+#| title: "Año más reciente"
+#| icon: calendar
+#| color: info
+
+textOutput("anio_reciente")
+```
+
+
+# Mapa interactivo reactivo
+
+## Row
+
+### Cantidad de títulos por país de producción
+
+```{r}
+plotlyOutput("mapa_paises", height = 600)
+```
+
+
+# Gráficos interactivos reactivos
+
+## Row
+
+### Producciones por año y tipo
+
+```{r}
+plotlyOutput("grafico_anio", height = 450)
+```
+
+### Géneros con mejor promedio IMDb
+
+```{r}
+plotlyOutput("grafico_generos", height = 450)
+```
+
+
+# Tabla interactiva reactiva
+
+## Row
+
+### Tabla de títulos filtrados
+
+```{r}
+DTOutput("tabla_titulos")
+```
+
+
+# Operación de análisis
+
+## Row
+
+### Descripción del procesamiento
+
+Esta aplicación transforma el dashboard original en una aplicación web interactiva con Shiny. La persona usuaria puede filtrar los datos por tipo de contenido, país de producción, género y rango de años. A partir de esos filtros, una función reactiva recalcula las cajas de valor, el mapa, los gráficos y la tabla.
+
+La operación principal de análisis consiste en limpiar y separar las columnas `production_countries` y `genres`, aplicar filtros reactivos, agrupar los datos con `group_by()` y resumirlos con `summarise()`. El resultado se muestra en el mapa interactivo, en los gráficos estadísticos y en la tabla.
+
+#Función reactiva principal
+```{r}
+#| context: server
+
+datos_filtrados <- reactive({
+  
+  datos_temp <- datos_base |> 
+    filter(
+      release_year >= input$anios[1],
+      release_year <= input$anios[2]
+    )
+  
+  if (input$tipo != "Todos") {
+    datos_temp <- datos_temp |> 
+      filter(type == input$tipo)
+  }
+  
+  if (input$pais != "Todos") {
+    ids_pais <- titulos_paises |> 
+      filter(production_countries == input$pais) |> 
+      pull(id)
+    
+    datos_temp <- datos_temp |> 
+      filter(id %in% ids_pais)
+  }
+  
+  if (input$genero != "Todos") {
+    ids_genero <- titulos_generos |> 
+      filter(genres == input$genero) |> 
+      pull(id)
+    
+    datos_temp <- datos_temp |> 
+      filter(id %in% ids_genero)
+  }
+  
+  datos_temp
+})
+```
+
+
+#Resumen reactivo por país
+```{r}
+#| context: server
+
+resumen_pais_reactivo <- reactive({
+  
+  ids_filtrados <- datos_filtrados() |> 
+    pull(id)
+  
+  titulos_paises |> 
+    filter(id %in% ids_filtrados) |> 
+    group_by(production_countries) |> 
+    summarise(
+      cantidad_titulos = n_distinct(id),
+      promedio_imdb = mean(imdb_score, na.rm = TRUE),
+      promedio_tmdb = mean(tmdb_score, na.rm = TRUE),
+      .groups = "drop"
+    ) |> 
+    mutate(
+      promedio_imdb = ifelse(is.nan(promedio_imdb), NA, promedio_imdb),
+      promedio_tmdb = ifelse(is.nan(promedio_tmdb), NA, promedio_tmdb)
+    )
+})
+```
+
+
+#Servidor de cajas de valor
+```{r}
+#| context: server
+
+output$total_titulos <- renderText({
+  comma(nrow(datos_filtrados()))
+})
+
+output$total_paises <- renderText({
+  
+  ids_filtrados <- datos_filtrados() |> 
+    pull(id)
+  
+  total <- titulos_paises |> 
+    filter(id %in% ids_filtrados) |> 
+    summarise(total = n_distinct(production_countries)) |> 
+    pull(total)
+  
+  total
+})
+
+output$promedio_imdb <- renderText({
+  
+  promedio <- mean(datos_filtrados()$imdb_score, na.rm = TRUE)
+  
+  ifelse(
+    is.nan(promedio),
+    "Sin datos",
+    round(promedio, 2)
+  )
+})
+
+output$anio_reciente <- renderText({
+  
+  anio <- max(datos_filtrados()$release_year, na.rm = TRUE)
+  
+  ifelse(
+    is.infinite(anio),
+    "Sin datos",
+    anio
+  )
+})
+```
+
+
+#Servidor del mapa
+```{r}
+#| context: server
+
+output$mapa_paises <- renderPlotly({
+  
+  resumen_pais <- resumen_pais_reactivo() |> 
+    mutate(
+      iso3 = countrycode(
+        production_countries,
+        origin = "iso2c",
+        destination = "iso3c"
+      ),
+      pais = countrycode(
+        production_countries,
+        origin = "iso2c",
+        destination = "country.name"
+      ),
+      texto = paste0(
+        "País: ", pais,
+        "<br>Cantidad de títulos: ", cantidad_titulos,
+        "<br>Promedio IMDb: ", round(promedio_imdb, 2),
+        "<br>Promedio TMDb: ", round(promedio_tmdb, 2)
+      )
+    ) |> 
+    filter(!is.na(iso3))
+  
+  validate(
+    need(
+      nrow(resumen_pais) > 0,
+      "No hay datos para mostrar con los filtros seleccionados."
+    )
+  )
+  
+  plot_geo(resumen_pais) |> 
+    add_trace(
+      type = "choropleth",
+      locations = ~iso3,
+      z = ~cantidad_titulos,
+      locationmode = "ISO-3",
+      text = ~texto,
+      hoverinfo = "text",
+      colorscale = "YlOrRd"
+    ) |> 
+    layout(
+      title = "Cantidad de títulos por país de producción",
+      geo = list(
+        showframe = FALSE,
+        showcoastlines = TRUE,
+        projection = list(type = "natural earth")
+      )
+    )
+})
+```
+
+
+#Servidor del gráfico por año y tipo
+```{r}
+#| context: server
+
+output$grafico_anio <- renderPlotly({
+  
+  resumen_anio <- datos_filtrados() |> 
+    filter(!is.na(release_year), !is.na(type)) |> 
+    group_by(release_year, type) |> 
+    summarise(
+      cantidad = n(),
+      .groups = "drop"
+    )
+  
+  validate(
+    need(
+      nrow(resumen_anio) > 0,
+      "No hay datos para mostrar con los filtros seleccionados."
+    )
+  )
+  
+  grafico <- ggplot(
+    resumen_anio,
+    aes(
+      x = release_year,
+      y = cantidad,
+      color = type,
+      text = paste0(
+        "Año: ", release_year,
+        "<br>Tipo: ", type,
+        "<br>Cantidad: ", cantidad
+      )
+    )
+  ) +
+    geom_line(linewidth = 0.8) +
+    geom_point(size = 1.4) +
+    scale_color_manual(
+      values = c(
+        "MOVIE" = "#D95F02",
+        "SHOW" = "#1B9E77"
+      )
+    ) +
+    labs(
+      title = "Cantidad de películas y series por año",
+      x = "Año de estreno",
+      y = "Cantidad de títulos",
+      color = "Tipo"
+    ) +
+    theme_minimal()
+  
+  ggplotly(grafico, tooltip = "text")
+})
+```
+
+
+#Servidor del gráfico por género
+```{r}
+#| context: server
+
+output$grafico_generos <- renderPlotly({
+  
+  ids_filtrados <- datos_filtrados() |> 
+    pull(id)
+  
+  resumen_generos <- titulos_generos |> 
+    filter(id %in% ids_filtrados, !is.na(imdb_score)) |> 
+    group_by(genres) |> 
+    summarise(
+      cantidad = n_distinct(id),
+      promedio_imdb = mean(imdb_score, na.rm = TRUE),
+      .groups = "drop"
+    ) |> 
+    filter(cantidad >= 5) |> 
+    arrange(desc(promedio_imdb)) |> 
+    slice_head(n = 10)
+  
+  validate(
+    need(
+      nrow(resumen_generos) > 0,
+      "No hay datos suficientes para mostrar géneros con los filtros seleccionados."
+    )
+  )
+  
+  grafico <- ggplot(
+    resumen_generos,
+    aes(
+      x = reorder(genres, promedio_imdb),
+      y = promedio_imdb,
+      text = paste0(
+        "Género: ", genres,
+        "<br>Promedio IMDb: ", round(promedio_imdb, 2),
+        "<br>Cantidad de títulos: ", cantidad
+      )
+    )
+  ) +
+    geom_col(fill = "#7570B3") +
+    coord_flip() +
+    labs(
+      title = "Top 10 géneros con mejor promedio IMDb",
+      x = "Género",
+      y = "Promedio IMDb"
+    ) +
+    theme_minimal()
+  
+  ggplotly(grafico, tooltip = "text")
+})
+```
+
+
+#Servidor de la tabla
+```{r}
+#| context: server
+
+output$tabla_titulos <- renderDT({
+  
+  tabla <- datos_filtrados() |> 
+    select(
+      title,
+      type,
+      release_year,
+      age_certification,
+      runtime,
+      genres,
+      production_countries,
+      imdb_score,
+      imdb_votes,
+      tmdb_popularity,
+      tmdb_score
+    )
+  
+  datatable(
+    tabla,
+    filter = "top",
+    rownames = FALSE,
+    extensions = "Buttons",
+    options = list(
+      pageLength = 10,
+      scrollX = TRUE,
+      dom = "Bfrtip",
+      buttons = c("copy", "csv", "excel"),
+      language = list(
+        search = "Buscar:",
+        lengthMenu = "Mostrar _MENU_ registros",
+        info = "Mostrando _START_ a _END_ de _TOTAL_ registros",
+        paginate = list(
+          previous = "Anterior",
+          `next` = "Siguiente"
+        )
+      )
+    )
+  )
+})
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
